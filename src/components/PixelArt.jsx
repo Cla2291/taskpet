@@ -51,7 +51,7 @@ export function PixelHeartIcon({ size = 28 }) {
 export function PixelFloatingHearts({ hearts = [] }) {
   if (!hearts.length) return null;
   return (
-    <div className="pointer-events-none absolute inset-0 z-40 overflow-visible">
+    <div className="pointer-events-none absolute inset-0 z-40 overflow-hidden">
       <style>{`
         @keyframes taskpetHeartRise {
           0% {
@@ -372,9 +372,9 @@ export function PixelPetSprite({ species = 'guinea_pig', equippedIds = [], mood 
   );
 }
 
-export function PixelHabitat({ backgroundId = 'meadow', equippedIds = [], children }) {
+export function PixelHabitat({ backgroundId = 'meadow', equippedIds = [], topLeftBadge = null, topRightBadge = null, children }) {
   return (
-    <div className="relative w-full min-h-[270px] flex items-center justify-center overflow-hidden select-none">
+    <div className="relative w-full min-h-[290px] flex flex-col justify-between overflow-hidden select-none">
       <svg
         className="absolute inset-0 w-full h-full object-cover"
         viewBox="0 0 160 90"
@@ -450,23 +450,33 @@ export function PixelHabitat({ backgroundId = 'meadow', equippedIds = [], childr
         )}
       </svg>
 
+      {/* Barra superiore dedicata ai badge dell'habitat (nessuna sovrapposizione con l'animale) */}
+      <div className="relative z-20 flex items-start justify-between gap-2 px-3 pt-3">
+        <div>{topLeftBadge}</div>
+        <div>{topRightBadge}</div>
+      </div>
+
+      {/* Oggetti decorativi posizionati negli angoli bassi senza coprire il pet */}
       {equippedIds.includes('house') && (
-        <div className="absolute bottom-4 left-4 z-10">
-          <PixelItemIcon itemId="house" size={62} />
-        </div>
-      )}
-      {equippedIds.includes('plant') && (
-        <div className="absolute bottom-4 right-5 z-10">
-          <PixelItemIcon itemId="plant" size={48} />
+        <div className="pointer-events-none absolute bottom-2 left-2 z-10">
+          <PixelItemIcon itemId="house" size={50} />
         </div>
       )}
       {equippedIds.includes('ball') && (
-        <div className="absolute bottom-4 left-24 z-10">
-          <PixelItemIcon itemId="ball" size={34} />
+        <div className="pointer-events-none absolute bottom-2 left-16 z-10">
+          <PixelItemIcon itemId="ball" size={28} />
+        </div>
+      )}
+      {equippedIds.includes('plant') && (
+        <div className="pointer-events-none absolute bottom-2 right-3 z-10">
+          <PixelItemIcon itemId="plant" size={42} />
         </div>
       )}
 
-      <div className="relative z-20 py-6">{children}</div>
+      {/* Animale centrale */}
+      <div className="relative z-20 flex-1 flex items-center justify-center px-4 pt-2 pb-5">
+        {children}
+      </div>
     </div>
   );
 }
