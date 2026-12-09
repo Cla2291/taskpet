@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+:root {
+  --bg-primary: #f1f5f9;
+  --bg-card: #ffffff;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --border-color: #1e293b;
+  --accent: #10b981;
+  --accent-soft: #d1fae5;
+  --accent-text: #065f46;
+}
+
+[data-theme="dark"] {
+  --bg-primary: #0f172a;
+  --bg-card: #1e293b;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --border-color: #64748b;
+}
+
+[data-theme="pastel"] {
+  --bg-primary: #fdf2f8;
+  --bg-card: #fffbeb;
+  --text-primary: #292524;
+  --text-secondary: #57534e;
+  --border-color: #44403c;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: 'VT323', monospace;
+  font-size: 18px;
+  line-height: 1.35;
+}
+
+.pixel-font {
+  font-family: 'Press Start 2P', monospace;
+  line-height: 1.5;
+}
+
+.pixel-box {
+  border: 4px solid var(--border-color);
+  box-shadow: 4px 4px 0px var(--border-color);
+}
+
+.pixel-box-sm {
+  border: 3px solid var(--border-color);
+  box-shadow: 3px 3px 0px var(--border-color);
+}
+
+.pixel-btn {
+  border: 3px solid var(--border-color);
+  box-shadow: 3px 3px 0px var(--border-color);
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+  cursor: pointer;
+}
+
+.pixel-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0px var(--border-color);
+}
+
+.pixel-input {
+  border: 3px solid var(--border-color);
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.pixel-input:focus {
+  border-color: var(--accent);
+}
+
+@keyframes pet-idle {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+
+@keyframes pet-happy {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  30% { transform: translateY(-14px) scale(1.07); }
+  60% { transform: translateY(-4px) scale(0.97); }
+}
+
+@keyframes pet-nudge {
+  0%, 100% { transform: translateX(0px) rotate(0deg); }
+  25% { transform: translateX(-8px) rotate(-6deg); }
+  50% { transform: translateX(8px) rotate(6deg); }
+  75% { transform: translateX(-5px) rotate(-3deg); }
+}
+
+@keyframes float-heart {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, 0px) scale(0.85);
+  }
+  35% {
+    opacity: 1;
+    transform: translate(-50%, -26px) scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -68px) scale(1);
+  }
+}
+
+.animate-pet-idle {
+  animation: pet-idle 1.4s steps(2, end) infinite;
+}
+
+.animate-pet-happy {
+  animation: pet-happy 0.55s steps(3, end) infinite;
+}
+
+.animate-pet-nudge {
+  animation: pet-nudge 0.45s steps(3, end) infinite;
+}
+
+.animate-float-heart {
+  animation: float-heart 1.05s ease-out forwards;
+}
