@@ -15,7 +15,6 @@ import {
 } from './components/PixelArt';
 import { supabase, safeStorage } from './lib/supabase';
 
-const LEGACY_STORAGE_PREFIX = 'taskpet_cloud_cache_v1_';
 const STORAGE_KEY_PREFIX = 'taskpet_cloud_cache_v2_';
 const TAB_STORAGE_KEY = 'taskpet_active_tab_v2';
 const PET_SUBVIEW_STORAGE_KEY = 'taskpet_pet_subview_v2';
@@ -155,6 +154,7 @@ const generateFriendCode = (name) => {
 };
 
 const createDefaultLocalData = () => ({
+  updatedAt: 0,
   theme: 'light',
   colorId: 'emerald',
   generation: 1,
@@ -176,6 +176,20 @@ const createDefaultLocalData = () => ({
   claimedVerificationIds: [],
   localNotifications: [],
 });
+
+const hasMeaningfulLocalContent = (data) => {
+  if (!data) return false;
+  const t = data.tasks || {};
+  return (
+    (t.dayUrgent?.length || 0) > 0 ||
+    (t.dayGeneric?.length || 0) > 0 ||
+    (t.weekUrgent?.length || 0) > 0 ||
+    (t.weekGeneric?.length || 0) > 0 ||
+    (data.scheduledTasks?.length || 0) > 0 ||
+    (data.countdowns?.length || 0) > 0 ||
+    (data.ownedItems?.length || 0) > 1
+  );
+};
 
 const applyRolloverIfNeeded = (data) => {
   const todayStr = getTodayStr();
@@ -217,6 +231,7 @@ const applyRolloverIfNeeded = (data) => {
 
   return {
     ...data,
+    updatedAt: Date.now(),
     lastActiveDate: todayStr,
     lastActiveWeek: currentWeek,
     cuddlesDate: todayStr,
@@ -236,6 +251,7 @@ export default function App() {
 
   const [profile, setProfile] = useState(null);
   const [profileError, setProfileError] = useState(null);
+  const [hasStateColumn, setHasStateColumn] = useState(true);
   const [localData, setLocalData] = useState(createDefaultLocalData);
   const [friends, setFriends] = useState([]);
   const [verifications, setVerifications] = useState([]);
@@ -264,7 +280,71 @@ export default function App() {
   const [viewProofModal, setViewProofModal] = useState(null);
 
   const syncTimeoutRef = useRef(null);
+  const stateSyncTimeoutRef = useRef(null);
   const activeTabRef = useRef(activeTab);
+  const localDataRef = useRef(localData);
+  const hasStateColumnRef = useRef(hasStateColumn);
+
+  useEffect(() => {
+    localDataRef.current = localData;
+  }, [localData]);
+
+  useEffect(() => {
+    hasStateColumnRef.current = hasStateColumn;
+  }, [hasStateColumn]);
+
+  const showToast = useCallback((msg, icon = '✨') => {
+    setToast({ msg, icon });
+    setTimeout(() => setToast(null), 3800);
+  }, []);
+
+  // Invio stato task/calendario/impostazioni su Supabase (profiles.state_data)
+  const pushStateDataToCloud = useCallback(
+    (nextState) => {
+      const userId = session?.user?.id;
+      if (!supabase || !userId || !hasStateColumnRef.current) return;
+
+      clearTimeout(stateSyncTimeoutRef.current);
+      stateSyncTimeoutRef.current = setTimeout(async () => {
+        const sanitizeTasks = (list = []) =>
+          list.map((t) => (t.done ? { ...t, proofPhoto: null } : t));
+
+        const compactState = {
+          ...nextState,
+          tasks: {
+            dayUrgent: sanitizeTasks(nextState.tasks?.dayUrgent),
+            dayGeneric: sanitizeTasks(nextState.tasks?.dayGeneric),
+            weekUrgent: sanitizeTasks(nextState.tasks?.weekUrgent),
+            weekGeneric: sanitizeTasks(nextState.tasks?.weekGeneric),
+          },
+        };
+
+        await supabase
+          .from('profiles')
+          .update({
+            state_data: compactState,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', userId);
+      }, 300);
+    },
+    [session?.user?.id]
+  );
+
+  // Wrapper per modifiche locali che devono sincronizzarsi anche su cloud
+  const updateLocalAndCloud = useCallback(
+    (updater) => {
+      setLocalData((prev) => {
+        const draft = typeof updater === 'function' ? updater(prev) : updater;
+        if (draft === prev) return prev;
+        const stamped = { ...draft, updatedAt: Date.now() };
+        localDataRef.current = stamped;
+        pushStateDataToCloud(stamped);
+        return stamped;
+      });
+    },
+    [pushStateDataToCloud]
+  );
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -277,12 +357,12 @@ export default function App() {
       // ignore
     }
     if (activeTab === 'notifications') {
-      setLocalData((prev) => ({
+      updateLocalAndCloud((prev) => ({
         ...prev,
         lastSeenNudgeAt: new Date().toISOString(),
       }));
     }
-  }, [activeTab]);
+  }, [activeTab, updateLocalAndCloud]);
 
   useEffect(() => {
     try {
@@ -292,15 +372,19 @@ export default function App() {
     }
   }, [petSubView]);
 
-  const showToast = useCallback((msg, icon = '✨') => {
-    setToast({ msg, icon });
-    setTimeout(() => setToast(null), 3800);
-  }, []);
-
   const triggerIncomingNudgeAlert = useCallback((nudgeObj, userId) => {
     const messageText = typeof nudgeObj === 'string' ? nudgeObj : nudgeObj?.message;
     const nudgeId = typeof nudgeObj === 'object' ? nudgeObj?.id : null;
+    const nudgeCreatedAt = typeof nudgeObj === 'object' ? nudgeObj?.created_at : null;
+    const receiverId = typeof nudgeObj === 'object' ? nudgeObj?.receiver_id : userId;
+
     if (!messageText) return;
+    if (receiverId && userId && receiverId !== userId) return;
+
+    const lastSeen = localDataRef.current?.lastSeenNudgeAt;
+    if (nudgeCreatedAt && lastSeen && nudgeCreatedAt <= lastSeen) {
+      return;
+    }
 
     if (userId && nudgeId) {
       try {
@@ -319,6 +403,40 @@ export default function App() {
       message: messageText,
     });
   }, []);
+
+  // Applica lo stato cloud se più recente di quello locale, oppure carica su cloud quello locale
+  const reconcileCloudStateData = useCallback(
+    (profData) => {
+      if (!profData || !Object.prototype.hasOwnProperty.call(profData, 'state_data')) {
+        setHasStateColumn(false);
+        return;
+      }
+      setHasStateColumn(true);
+      hasStateColumnRef.current = true;
+
+      const rawCloud = profData.state_data;
+      const cloudState =
+        rawCloud && typeof rawCloud === 'object' && Object.keys(rawCloud).length > 0
+          ? { ...createDefaultLocalData(), ...rawCloud }
+          : null;
+
+      const currentLocal = localDataRef.current;
+      const cloudTs = Number(cloudState?.updatedAt || 0);
+      const localTs = Number(currentLocal?.updatedAt || 0);
+
+      if (cloudState && cloudTs > localTs) {
+        const rolled = applyRolloverIfNeeded(cloudState);
+        localDataRef.current = rolled;
+        setLocalData(rolled);
+        if (rolled.updatedAt > cloudTs) {
+          pushStateDataToCloud(rolled);
+        }
+      } else if (localTs > cloudTs) {
+        pushStateDataToCloud(currentLocal);
+      }
+    },
+    [pushStateDataToCloud]
+  );
 
   // 1. Gestione Sessione Supabase Auth
   useEffect(() => {
@@ -376,7 +494,7 @@ export default function App() {
     };
   }, []);
 
-  // 2. Caricamento dati locali + Migrazione sicura + Rollover giornaliero automatico
+  // 2. Caricamento cache locale iniziale + Rollover giornaliero
   useEffect(() => {
     if (!session?.user?.id) return;
     try {
@@ -384,28 +502,21 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         const merged = { ...createDefaultLocalData(), ...parsed };
-        setLocalData(applyRolloverIfNeeded(merged));
-      } else {
-        const legacy = safeStorage.getItem(LEGACY_STORAGE_PREFIX + session.user.id);
-        if (legacy) {
-          const old = JSON.parse(legacy);
-          setLocalData({
-            ...createDefaultLocalData(),
-            theme: old.theme || 'light',
-            colorId: old.colorId || 'emerald',
-            generation: old.generation || 1,
-            ownedItems: Array.isArray(old.ownedItems) ? old.ownedItems : ['plant'],
-            unlockedBackgrounds: Array.isArray(old.unlockedBackgrounds) ? old.unlockedBackgrounds : ['meadow', 'cozy_room'],
-            scheduledTasks: Array.isArray(old.scheduledTasks) ? old.scheduledTasks : [],
-            countdowns: Array.isArray(old.countdowns) ? old.countdowns : [],
-            claimedVerificationIds: Array.isArray(old.claimedVerificationIds) ? old.claimedVerificationIds : [],
-          });
-        } else {
-          setLocalData(createDefaultLocalData());
+        if (!merged.updatedAt && hasMeaningfulLocalContent(merged)) {
+          merged.updatedAt = Date.now();
         }
+        const rolled = applyRolloverIfNeeded(merged);
+        localDataRef.current = rolled;
+        setLocalData(rolled);
+      } else {
+        const fresh = createDefaultLocalData();
+        localDataRef.current = fresh;
+        setLocalData(fresh);
       }
     } catch {
-      setLocalData(createDefaultLocalData());
+      const fresh = createDefaultLocalData();
+      localDataRef.current = fresh;
+      setLocalData(fresh);
     }
   }, [session?.user?.id]);
 
@@ -413,12 +524,19 @@ export default function App() {
   useEffect(() => {
     if (!session?.user?.id) return;
     const interval = setInterval(() => {
-      setLocalData((prev) => applyRolloverIfNeeded(prev));
+      setLocalData((prev) => {
+        const rolled = applyRolloverIfNeeded(prev);
+        if (rolled !== prev) {
+          localDataRef.current = rolled;
+          pushStateDataToCloud(rolled);
+        }
+        return rolled;
+      });
     }, 30000);
     return () => clearInterval(interval);
-  }, [session?.user?.id]);
+  }, [session?.user?.id, pushStateDataToCloud]);
 
-  // Salvataggio automatico dati locali
+  // Salvataggio automatico nella cache locale del dispositivo
   useEffect(() => {
     if (!session?.user?.id) return;
     try {
@@ -482,11 +600,12 @@ export default function App() {
     [session?.user?.id]
   );
 
-  // Sync veloce solo per notifiche (nudges + verifiche)
-  const syncNotificationsOnly = useCallback(
+  // Sync rapido tra PC e cellulare (profilo + state_data + verifiche + nudges)
+  const syncCloudLight = useCallback(
     async (userId) => {
       if (!supabase || !userId) return;
-      const [{ data: vRows }, { data: nRows, error: nErr }] = await Promise.all([
+      const [{ data: profRow }, { data: vRows }, { data: nRows, error: nErr }] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
         supabase
           .from('task_verifications')
           .select('*')
@@ -495,23 +614,29 @@ export default function App() {
         supabase
           .from('nudges')
           .select('*')
-          .eq('receiver_id', userId)
+          .or(`receiver_id.eq.${userId},sender_id.eq.${userId}`)
           .order('created_at', { ascending: false })
-          .limit(25),
+          .limit(35),
       ]);
+
+      if (profRow) {
+        setProfile((prev) => (prev ? { ...prev, ...profRow } : profRow));
+        reconcileCloudStateData(profRow);
+      }
 
       if (vRows) setVerifications(vRows);
       if (!nErr && nRows) {
         setNudges(nRows);
-        if (nRows.length > 0) {
-          triggerIncomingNudgeAlert(nRows[0], userId);
+        const latestIncoming = nRows.find((n) => n.receiver_id === userId);
+        if (latestIncoming) {
+          triggerIncomingNudgeAlert(latestIncoming, userId);
         }
       }
     },
-    [triggerIncomingNudgeAlert]
+    [reconcileCloudStateData, triggerIncomingNudgeAlert]
   );
 
-  // 4. Carica Profilo, Amici e Verifiche da Supabase
+  // 4. Carica Profilo, Stato Task, Amici, Verifiche e Nudge da Supabase
   const syncFromSupabase = useCallback(
     async (userObj) => {
       const userId = typeof userObj === 'string' ? userObj : userObj?.id;
@@ -562,9 +687,7 @@ export default function App() {
 
         if (profData) {
           setProfile(profData);
-          if (profData.color_id) {
-            setLocalData((prev) => ({ ...prev, colorId: profData.color_id }));
-          }
+          reconcileCloudStateData(profData);
         }
 
         // Amicizie (bidirezionali)
@@ -602,18 +725,19 @@ export default function App() {
           setVerifications(vRows);
         }
 
-        // Nudge ricevuti
+        // Nudge inviati e ricevuti (sincronizzati tra tutti i dispositivi)
         const { data: nRows, error: nErr } = await supabase
           .from('nudges')
           .select('*')
-          .eq('receiver_id', userId)
+          .or(`receiver_id.eq.${userId},sender_id.eq.${userId}`)
           .order('created_at', { ascending: false })
-          .limit(25);
+          .limit(35);
 
         if (!nErr && nRows) {
           setNudges(nRows);
-          if (nRows.length > 0) {
-            triggerIncomingNudgeAlert(nRows[0], userId);
+          const latestIncoming = nRows.find((n) => n.receiver_id === userId);
+          if (latestIncoming) {
+            triggerIncomingNudgeAlert(latestIncoming, userId);
           }
         }
       } catch (err) {
@@ -622,7 +746,7 @@ export default function App() {
         setIsSyncing(false);
       }
     },
-    [triggerIncomingNudgeAlert]
+    [reconcileCloudStateData, triggerIncomingNudgeAlert]
   );
 
   useEffect(() => {
@@ -631,7 +755,7 @@ export default function App() {
     }
   }, [session?.user?.id, syncFromSupabase]);
 
-  // 4b. SUPABASE REALTIME (Broadcast istantaneo + Postgres Changes + Polling rapido 3s)
+  // 4b. SUPABASE REALTIME + SYNC AUTOMATICO TRA PC E CELLULARE
   useEffect(() => {
     const userId = session?.user?.id;
     if (!supabase || !userId) return;
@@ -642,22 +766,35 @@ export default function App() {
       })
       .on('broadcast', { event: 'incoming_nudge' }, ({ payload }) => {
         if (!payload?.message) return;
-        if (payload.id) {
-          setNudges((prev) => {
-            if (prev.some((n) => n.id === payload.id)) return prev;
-            return [
-              {
-                id: payload.id,
-                message: payload.message,
-                created_at: payload.created_at || new Date().toISOString(),
-              },
-              ...prev,
-            ].slice(0, 25);
-          });
-        }
-        triggerIncomingNudgeAlert(payload, userId);
-        syncNotificationsOnly(userId);
+        const incomingRow = {
+          id: payload.id || Date.now(),
+          sender_id: payload.sender_id || null,
+          receiver_id: userId,
+          message: payload.message,
+          created_at: payload.created_at || new Date().toISOString(),
+        };
+        setNudges((prev) => {
+          if (prev.some((n) => n.id === incomingRow.id)) return prev;
+          return [incomingRow, ...prev].slice(0, 35);
+        });
+        triggerIncomingNudgeAlert(incomingRow, userId);
+        syncCloudLight(userId);
       })
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'profiles',
+          filter: `id=eq.${userId}`,
+        },
+        (payload) => {
+          const updatedProf = payload.new;
+          if (!updatedProf) return;
+          setProfile((prev) => (prev ? { ...prev, ...updatedProf } : updatedProf));
+          reconcileCloudStateData(updatedProf);
+        }
+      )
       .on(
         'postgres_changes',
         {
@@ -667,13 +804,16 @@ export default function App() {
         },
         (payload) => {
           const newNudge = payload.new;
-          if (!newNudge || newNudge.receiver_id !== userId) return;
+          if (!newNudge) return;
+          if (newNudge.receiver_id !== userId && newNudge.sender_id !== userId) return;
 
           setNudges((prev) => {
             if (prev.some((n) => n.id === newNudge.id)) return prev;
-            return [newNudge, ...prev].slice(0, 25);
+            return [newNudge, ...prev].slice(0, 35);
           });
-          triggerIncomingNudgeAlert(newNudge, userId);
+          if (newNudge.receiver_id === userId) {
+            triggerIncomingNudgeAlert(newNudge, userId);
+          }
         }
       )
       .on(
@@ -704,7 +844,7 @@ export default function App() {
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         setLocalData((prev) => applyRolloverIfNeeded(prev));
-        syncNotificationsOnly(userId);
+        syncCloudLight(userId);
       }
     };
 
@@ -713,9 +853,9 @@ export default function App() {
 
     const fastSyncInterval = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        syncNotificationsOnly(userId);
+        syncCloudLight(userId);
       }
-    }, 3000);
+    }, 4000);
 
     return () => {
       supabase.removeChannel(channel);
@@ -723,7 +863,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       clearInterval(fastSyncInterval);
     };
-  }, [session?.user?.id, showToast, syncNotificationsOnly, triggerIncomingNudgeAlert]);
+  }, [session?.user?.id, showToast, syncCloudLight, reconcileCloudStateData, triggerIncomingNudgeAlert]);
 
   // 5. Accredita automaticamente le ricompense delle verifiche approvate dagli amici
   useEffect(() => {
@@ -761,7 +901,7 @@ export default function App() {
 
     const todayStr = getTodayStr();
 
-    setLocalData((prev) => ({
+    updateLocalAndCloud((prev) => ({
       ...prev,
       claimedVerificationIds: [...prev.claimedVerificationIds, ...processedIds],
       tasks: Object.fromEntries(
@@ -815,7 +955,7 @@ export default function App() {
     } else if (myRejectedUnclaimed.length > 0) {
       showToast('Un amico ha rifiutato una prova. Puoi riprovare!', '⚠️');
     }
-  }, [verifications, profile, session?.user?.id, localData.claimedVerificationIds, showToast, updateProfileCloud]);
+  }, [verifications, profile, session?.user?.id, localData.claimedVerificationIds, showToast, updateProfileCloud, updateLocalAndCloud]);
 
   // --- LOGICA TASK GIORNO / SETTIMANA ---
   const addDailyTask = (category, text, repeat = 'none', repeatDays = []) => {
@@ -833,7 +973,7 @@ export default function App() {
       pendingVerification: false,
       verifierName: null,
     };
-    setLocalData((prev) => ({
+    updateLocalAndCloud((prev) => ({
       ...prev,
       tasks: { ...prev.tasks, [category]: [...prev.tasks[category], newTask] },
     }));
@@ -851,7 +991,7 @@ export default function App() {
         });
       }
 
-      setLocalData((prev) => ({
+      updateLocalAndCloud((prev) => ({
         ...prev,
         tasks: {
           ...prev.tasks,
@@ -889,7 +1029,7 @@ export default function App() {
         });
       }
 
-      setLocalData((prev) => ({
+      updateLocalAndCloud((prev) => ({
         ...prev,
         scheduledTasks: prev.scheduledTasks.map((s) => {
           if (s.id !== task.id) return s;
@@ -957,7 +1097,7 @@ export default function App() {
       }
 
       if (proofModal.type === 'daily') {
-        setLocalData((prev) => ({
+        updateLocalAndCloud((prev) => ({
           ...prev,
           tasks: {
             ...prev.tasks,
@@ -977,7 +1117,7 @@ export default function App() {
           },
         }));
       } else if (proofModal.type === 'scheduled') {
-        setLocalData((prev) => ({
+        updateLocalAndCloud((prev) => ({
           ...prev,
           scheduledTasks: prev.scheduledTasks.map((s) =>
             s.id === proofModal.taskId
@@ -1012,7 +1152,7 @@ export default function App() {
     });
 
     if (proofModal.type === 'daily') {
-      setLocalData((prev) => ({
+      updateLocalAndCloud((prev) => ({
         ...prev,
         tasks: {
           ...prev.tasks,
@@ -1024,7 +1164,7 @@ export default function App() {
         },
       }));
     } else if (proofModal.type === 'scheduled') {
-      setLocalData((prev) => ({
+      updateLocalAndCloud((prev) => ({
         ...prev,
         scheduledTasks: prev.scheduledTasks.map((s) =>
           s.id === proofModal.taskId
@@ -1074,7 +1214,7 @@ export default function App() {
     );
   };
 
-  // --- COCCOLA IL PROPRIO ANIMALE (CLICK/TAP = CUORI + COCCOLA) ---
+  // --- COCCOLA IL PROPRIO ANIMALE ---
   const handlePetMyPet = () => {
     if (!profile || profile.is_dead) return;
 
@@ -1086,7 +1226,7 @@ export default function App() {
     setTimeout(() => setCuddleBubble(null), 1600);
 
     const todayStr = getTodayStr();
-    setLocalData((prev) => ({
+    updateLocalAndCloud((prev) => ({
       ...prev,
       cuddlesDate: todayStr,
       cuddlesCount: (prev.cuddlesDate === todayStr ? (prev.cuddlesCount || 0) : 0) + 1,
@@ -1128,7 +1268,7 @@ export default function App() {
         is_dead: false,
         equipped_items: [],
       });
-      setLocalData((prev) => ({
+      updateLocalAndCloud((prev) => ({
         ...prev,
         generation: (prev.generation || 1) + 1,
         ownedItems: [],
@@ -1186,7 +1326,7 @@ export default function App() {
       coins: profile.coins - item.price,
       equipped_items: [...equippedList, item.id],
     });
-    setLocalData((prev) => ({
+    updateLocalAndCloud((prev) => ({
       ...prev,
       ownedItems: [...prev.ownedItems, item.id],
     }));
@@ -1212,14 +1352,14 @@ export default function App() {
       coins: profile.coins - bg.price,
       background: bg.id,
     });
-    setLocalData((prev) => ({
+    updateLocalAndCloud((prev) => ({
       ...prev,
       unlockedBackgrounds: [...prev.unlockedBackgrounds, bg.id],
     }));
     showToast(`Ambiente sbloccato: ${bg.name}!`, '🏞️');
   };
 
-  // --- NUDGE REALE AGLI AMICI ---
+  // --- NUDGE REALE AGLI AMICI (SALVATO SU CLOUD PER PC E CELLULARE) ---
   const handleNudgeFriend = async (friend) => {
     setPetMood('nudge');
     setTimeout(() => setPetMood('idle'), 600);
@@ -1242,6 +1382,13 @@ export default function App() {
         return;
       }
 
+      if (insertedNudge) {
+        setNudges((prev) => {
+          if (prev.some((n) => n.id === insertedNudge.id)) return prev;
+          return [insertedNudge, ...prev].slice(0, 35);
+        });
+      }
+
       const tempChannelName = `taskpet-realtime-${friend.id}`;
       const existing = supabase.getChannels().find((c) => c.topic === `realtime:${tempChannelName}`);
       const targetChannel = existing || supabase.channel(tempChannelName);
@@ -1252,6 +1399,7 @@ export default function App() {
           event: 'incoming_nudge',
           payload: {
             id: insertedNudge?.id || Date.now(),
+            sender_id: session.user.id,
             message: nudgeMessage,
             created_at: insertedNudge?.created_at || new Date().toISOString(),
           },
@@ -1274,17 +1422,6 @@ export default function App() {
       }
     }
 
-    setLocalData((prev) => ({
-      ...prev,
-      localNotifications: [
-        {
-          id: 'loc-' + Date.now(),
-          text: `Hai mandato un nudge a ${friend.username} (${friend.pet_name})`,
-          time: `${formatDateIT(getTodayStr())} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-        },
-        ...prev.localNotifications,
-      ],
-    }));
     showToast(`Nudge inviato a ${friend.username}!`, '👋');
   };
 
@@ -1329,7 +1466,6 @@ export default function App() {
     showToast(`${targetFriend.username} (${targetFriend.pet_name}) collegato!`, '🎉');
   };
 
-  // --- 1. SCHERMATA DI CARICAMENTO PROFILO ---
   if (authLoading || (session && !profile && !profileError)) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
@@ -1356,7 +1492,6 @@ export default function App() {
     );
   }
 
-  // --- 2. SCHERMATA ERRORE DATABASE SUPABASE ---
   if (session && profileError) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4 bg-slate-100">
@@ -1390,7 +1525,6 @@ export default function App() {
     );
   }
 
-  // --- 3. SCHERMATA DI LOGIN / REGISTRAZIONE ---
   if (!session) {
     return (
       <AuthAndSetupScreen
@@ -1401,7 +1535,7 @@ export default function App() {
           if (newSession) setSession(newSession);
           setProfile(createdProf);
           if (chosenColor) {
-            setLocalData((prev) => ({ ...prev, colorId: chosenColor }));
+            updateLocalAndCloud((prev) => ({ ...prev, colorId: chosenColor }));
           }
         }}
       />
@@ -1412,7 +1546,9 @@ export default function App() {
     (v) => v.verifier_id === session.user.id && v.status === 'pending'
   );
   const unreadNudgesList = nudges.filter(
-    (n) => !localData.lastSeenNudgeAt || n.created_at > localData.lastSeenNudgeAt
+    (n) =>
+      n.receiver_id === session.user.id &&
+      (!localData.lastSeenNudgeAt || n.created_at > localData.lastSeenNudgeAt)
   );
   const unreadCount =
     pendingToVerifyByMe.length + (activeTab === 'notifications' ? 0 : unreadNudgesList.length);
@@ -1425,7 +1561,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen pb-16">
-      {/* BANNER NOTIFICA NUDGE SULLA SCHERMATA DELL'AMICO */}
       {nudgeBanner && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[94%] max-w-md px-4 py-3.5 pixel-box bg-amber-300 text-slate-950 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -1479,7 +1614,6 @@ export default function App() {
         />
       )}
 
-      {/* HEADER */}
       <header className="sticky top-0 z-30 border-b-4 border-[var(--border-color)] bg-[var(--bg-card)]">
         <div className="max-w-5xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -1511,7 +1645,7 @@ export default function App() {
             <button
               onClick={() => syncFromSupabase(session.user)}
               className="p-2 pixel-btn bg-[var(--bg-primary)]"
-              title="Sincronizza con amici"
+              title="Sincronizza tra dispositivi"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
             </button>
@@ -1533,7 +1667,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* NAVIGAZIONE SOLO ICONE */}
         <nav className="max-w-5xl mx-auto px-4 flex justify-around sm:justify-start gap-2 pt-1">
           {[
             { id: 'today', label: 'Oggi', renderIcon: (active) => <Flame className={`w-5 h-5 ${active ? 'text-white' : ''}`} /> },
@@ -1564,8 +1697,16 @@ export default function App() {
         </nav>
       </header>
 
-      {/* CONTENUTO */}
       <main className="max-w-5xl mx-auto px-4 py-6">
+        {!hasStateColumn && (
+          <div className="mb-5 p-3.5 pixel-box-sm bg-amber-100 text-slate-900 text-xs sm:text-sm">
+            <strong>Attiva sync task tra PC e smartphone:</strong> esegui su Supabase (SQL Editor) il comando{' '}
+            <code className="px-1.5 py-0.5 bg-white border border-slate-400 font-mono">
+              alter table public.profiles add column if not exists state_data jsonb default &apos;&#123;&#125;&apos;::jsonb;
+            </code>
+          </div>
+        )}
+
         {activeTab === 'today' && (
           <TodaySection
             tasks={localData.tasks}
@@ -1586,7 +1727,7 @@ export default function App() {
               })
             }
             onDelete={(category, taskId) =>
-              setLocalData((prev) => ({
+              updateLocalAndCloud((prev) => ({
                 ...prev,
                 tasks: {
                   ...prev.tasks,
@@ -1595,7 +1736,7 @@ export default function App() {
               }))
             }
             onDeleteScheduled={(id) =>
-              setLocalData((prev) => ({
+              updateLocalAndCloud((prev) => ({
                 ...prev,
                 scheduledTasks: prev.scheduledTasks.filter((s) => s.id !== id),
               }))
@@ -1608,7 +1749,7 @@ export default function App() {
             scheduledTasks={localData.scheduledTasks}
             countdowns={localData.countdowns}
             onAddScheduled={(item) =>
-              setLocalData((prev) => ({
+              updateLocalAndCloud((prev) => ({
                 ...prev,
                 scheduledTasks: [...prev.scheduledTasks, { ...item, id: 's-' + Date.now(), completedDates: {} }],
               }))
@@ -1632,19 +1773,19 @@ export default function App() {
               showToast(`Copiata in "${task.urgent ? 'Fondamentali del giorno' : 'Generici del giorno'}"`, '📌');
             }}
             onDeleteScheduled={(id) =>
-              setLocalData((prev) => ({
+              updateLocalAndCloud((prev) => ({
                 ...prev,
                 scheduledTasks: prev.scheduledTasks.filter((s) => s.id !== id),
               }))
             }
             onAddCountdown={(cd) =>
-              setLocalData((prev) => ({
+              updateLocalAndCloud((prev) => ({
                 ...prev,
                 countdowns: [...prev.countdowns, { ...cd, id: 'c-' + Date.now() }],
               }))
             }
             onDeleteCountdown={(id) =>
-              setLocalData((prev) => ({
+              updateLocalAndCloud((prev) => ({
                 ...prev,
                 countdowns: prev.countdowns.filter((c) => c.id !== id),
               }))
@@ -1693,8 +1834,8 @@ export default function App() {
               updateProfileCloud(patch);
               showToast('Profilo salvato su cloud!', '✅');
             }}
-            onChangeTheme={(theme) => setLocalData((prev) => ({ ...prev, theme }))}
-            onChangeColor={(colorId) => setLocalData((prev) => ({ ...prev, colorId }))}
+            onChangeTheme={(theme) => updateLocalAndCloud((prev) => ({ ...prev, theme }))}
+            onChangeColor={(colorId) => updateLocalAndCloud((prev) => ({ ...prev, colorId }))}
             onConnectFriendByCode={handleConnectFriendByCode}
             onSimulateHunger={simulateHungerDrop}
             onCopyCode={() => {
@@ -1715,7 +1856,7 @@ export default function App() {
 }
 
 /* ============================================================================
-   SEZIONE 1: OGGI (Con inclusione automatica dei Task Programmati del giorno)
+   SEZIONE 1: OGGI
 ============================================================================ */
 function TodaySection({
   tasks, scheduledTasks = [], todayStr, nextCountdown,
@@ -1796,7 +1937,6 @@ function TodaySection({
         </div>
       )}
 
-      {/* OBIETTIVI DEL GIORNO */}
       <div className="pixel-box bg-[var(--bg-card)] overflow-hidden">
         <button
           type="button"
@@ -1853,7 +1993,6 @@ function TodaySection({
         )}
       </div>
 
-      {/* OBIETTIVI DELLA SETTIMANA */}
       <div className="pixel-box bg-[var(--bg-card)] overflow-hidden">
         <button
           type="button"
@@ -2071,7 +2210,7 @@ function TaskQuadrant({ title, subtitle, badge, badgeColor, items, placeholder, 
 }
 
 /* ============================================================================
-   SEZIONE 2: PIANIFICA (Calendario Lunedì-Domenica + Ricorrenze + Countdown)
+   SEZIONE 2: PIANIFICA
 ============================================================================ */
 function PlanAndCountdownSection({
   scheduledTasks, countdowns, onAddScheduled, onToggleScheduled, onViewProof, onMoveToToday, onDeleteScheduled, onAddCountdown, onDeleteCountdown
@@ -2365,7 +2504,6 @@ function PlanAndCountdownSection({
           </div>
         </div>
 
-        {/* TUTTE LE TASK PROGRAMMATE RICHIUDIBILE */}
         <div className="pixel-box bg-[var(--bg-card)] overflow-hidden">
           <button
             type="button"
@@ -2430,7 +2568,6 @@ function PlanAndCountdownSection({
         </div>
       </div>
 
-      {/* COUNTDOWN MULTIPLI */}
       <div className="p-5 pixel-box bg-[var(--bg-card)] h-fit space-y-4">
         <h2 className="pixel-font text-xs sm:text-sm flex items-center gap-2">
           <Clock className="w-5 h-5 text-[var(--accent)]" />
@@ -2957,17 +3094,24 @@ function NotificationsPage({
             ))}
 
           {(filter === 'all' || filter === 'nudge') &&
-            nudges.map((n) => (
-              <div
-                key={n.id}
-                className="p-3.5 border-2 border-[var(--border-color)] bg-[var(--bg-primary)] flex items-center justify-between gap-2"
-              >
-                <span className="text-base font-bold">👋 {n.message}</span>
-                <span className="text-xs text-[var(--text-secondary)]">
-                  {new Date(n.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              </div>
-            ))}
+            nudges.map((n) => {
+              const isSentByMe = n.sender_id === myUserId;
+              const label = isSentByMe
+                ? `📤 Hai mandato un nudge a ${getUsername(n.receiver_id)}`
+                : `👋 ${n.message}`;
+              return (
+                <div
+                  key={n.id}
+                  className="p-3.5 border-2 border-[var(--border-color)] bg-[var(--bg-primary)] flex items-center justify-between gap-2"
+                >
+                  <span className="text-base font-bold">{label}</span>
+                  <span className="text-xs text-[var(--text-secondary)]">
+                    {formatDateIT(n.created_at?.slice(0, 10))}{' '}
+                    {new Date(n.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </div>
+              );
+            })}
 
           {(filter === 'all' || filter === 'nudge') &&
             localNotifications.map((n) => (
@@ -3290,7 +3434,6 @@ function ProfileSection({
         </div>
       </div>
 
-      {/* AMICI REALI TRAMITE CODICE */}
       <div className="p-5 pixel-box bg-[var(--bg-card)] space-y-4 h-fit">
         <h2 className="pixel-font text-xs sm:text-sm flex items-center gap-2">
           <Users className="w-5 h-5 text-[var(--accent)]" />
