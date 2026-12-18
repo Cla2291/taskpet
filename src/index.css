@@ -1,0 +1,117 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="light"] {
+  --bg-primary: #f1f5f9;
+  --bg-card: #ffffff;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --border-color: #0f172a;
+  --accent: #059669;
+  --accent-soft: #d1fae5;
+  --accent-text: #064e3b;
+}
+
+[data-theme="pastel"] {
+  --bg-primary: #fdf2f8;
+  --bg-card: #ffffff;
+  --text-primary: #2e1065;
+  --text-secondary: #581c87;
+  --border-color: #3b0764;
+}
+
+[data-theme="dark"] {
+  --bg-primary: #0b1120;
+  --bg-card: #162032;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --border-color: #cbd5e1;
+  --accent-soft: #1e293b;
+  --accent-text: #f8fafc;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: 'VT323', monospace;
+  font-size: 18px;
+  margin: 0;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+input, select, textarea {
+  font-size: 18px;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.pixel-font {
+  font-family: 'Press Start 2P', monospace;
+  line-height: 1.5;
+}
+
+.pixel-box {
+  border: 4px solid var(--border-color);
+  box-shadow: 4px 4px 0 var(--border-color);
+}
+
+.pixel-box-sm {
+  border: 3px solid var(--border-color);
+  box-shadow: 3px 3px 0 var(--border-color);
+}
+
+.pixel-btn {
+  border: 3px solid var(--border-color);
+  box-shadow: 3px 3px 0 var(--border-color);
+  transition: transform 0.08s ease;
+  cursor: pointer;
+}
+
+.pixel-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--border-color);
+}
+
+.pixel-input {
+  border: 3px solid var(--border-color);
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.pixel-input:focus {
+  border-color: var(--accent);
+}
+
+@keyframes petIdle {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+
+@keyframes petHappy {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  30% { transform: translateY(-12px) scale(1.08); }
+  60% { transform: translateY(-4px) scale(0.97); }
+}
+
+@keyframes petNudge {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-10deg) scale(1.06); }
+  75% { transform: rotate(10deg) scale(1.06); }
+}
+
+.animate-pet-idle { animation: petIdle 2.2s ease-in-out infinite; }
+.animate-pet-happy { animation: petHappy 0.45s ease-in-out 2; }
+.animate-pet-nudge { animation: petNudge 0.3s ease-in-out 2; }
