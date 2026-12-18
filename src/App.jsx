@@ -23,7 +23,6 @@ import { getPushStatus, subscribeDevicePush, showLocalDeviceNotification } from 
 const TAB_STORAGE_KEY = 'taskpet_active_tab_v3';
 const VALID_TABS = ['today', 'plan', 'pet', 'profile', 'notifications'];
 const CUDDLE_MESSAGES = ['♥ Che bello!', '♥ Purr~', '♥ Ti voglio bene!', '♥ Che coccole!', '♥ Felicissimo!'];
-
 const PROOF_BUCKET = 'task-proofs';
 
 const extractProofPath = (raw) => {
@@ -610,23 +609,23 @@ export default function App() {
     setProofModal({ task, periodKey, reward });
   };
 
-  // Azione: conferma completamento con eventuale foto e verifica amico
+  // Azione: conferma completamento con eventuale foto privata e verifica amico
   const confirmProof = async ({ photoBlob, note, verifierFriendId }) => {
     if (!proofModal || !supabase || !userId || !profile) return;
     const { task, periodKey, reward } = proofModal;
-    let photoUrl = null;
+    let photoPath = null;
 
     if (photoBlob) {
-      const path = `${userId}/${Date.now()}.jpg`;
+      const uniqueSuffix = Math.random().toString(36).slice(2, 8);
+      const path = `${userId}/${Date.now()}-${uniqueSuffix}.jpg`;
       const { error: upErr } = await supabase.storage
-        .from('task-proofs')
-        .upload(path, photoBlob, { contentType: 'image/jpeg', upsert: true });
+        .from(PROOF_BUCKET)
+        .upload(path, photoBlob, { contentType: 'image/jpeg', upsert: false });
       if (upErr) {
         showToast('Errore upload foto (controlla bucket task-proofs): ' + upErr.message, '⚠️');
         return;
       }
-      const { data: pub } = supabase.storage.from('task-proofs').getPublicUrl(path);
-      photoUrl = pub?.publicUrl || null;
+      photoPath = path;
     }
 
     const nowIso = new Date().toISOString();
@@ -641,7 +640,7 @@ export default function App() {
         task_title: task.title,
         reward_type: reward.type,
         reward_amount: reward.amount,
-        proof_photo_url: photoUrl,
+        proof_photo_url: photoPath,
         proof_note: note,
         status: 'pending',
         reward_claimed: false,
@@ -652,7 +651,7 @@ export default function App() {
       }
       const nextDates = {
         ...(task.completed_dates || {}),
-        [periodKey]: { done: false, pending: true, verifier_name: verifier?.username || 'Amico', proof_url: photoUrl, proof_note: note, completed_at: nowIso },
+        [periodKey]: { done: false, pending: true, verifier_name: verifier?.username || 'Amico', proof_url: photoPath, proof_note: note, completed_at: nowIso },
       };
       await supabase.from('tasks').update({ completed_dates: nextDates, updated_at: nowIso }).eq('id', task.id);
       setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, completed_dates: nextDates } : t)));
@@ -664,7 +663,7 @@ export default function App() {
 
     const nextDates = {
       ...(task.completed_dates || {}),
-      [periodKey]: { done: true, pending: false, proof_url: photoUrl, proof_note: note, completed_at: nowIso },
+      [periodKey]: { done: true, pending: false, proof_url: photoPath, proof_note: note, completed_at: nowIso },
     };
     const { error: tErr } = await supabase
       .from('tasks')
@@ -1767,7 +1766,7 @@ function NotificationsView({ myUserId, friends, sharedTasks, verifications, nudg
               </div>
               <span className="text-xs font-bold px-2 py-0.5 border-2 border-[var(--border-color)] uppercase">{v.status === 'pending' ? 'In attesa' : v.status === 'approved' ? 'Approvata' : 'Rifiutata'}</span>
             </div>
-            {v.proof_photo_url && <img src={v.proof_photo_url} alt="Prova" className="max-h-52 border-2 border-[var(--border-color)] object-contain" />}
+            {v.proof_photo_url && <PrivateProofImg value={v.proof_photo_url} alt="Prova" className="max-h-52 border-2 border-[var(--border-color)] object-contain" />}
             {v.proof_note && <p className="text-sm p-2 border border-[var(--border-color)] bg-[var(--bg-card)]">Nota: {v.proof_note}</p>}
             {v.status === 'pending' && (
               <div className="flex gap-2">
@@ -1967,7 +1966,7 @@ function ViewProofModal({ data, onClose }) {
           <h3 className="text-lg font-bold break-words">{data.title}</h3>
           <button onClick={onClose} className="p-1 pixel-btn bg-[var(--bg-primary)]"><X className="w-4 h-4" /></button>
         </div>
-        {data.photo ? <img src={data.photo} alt="Prova" className="w-full max-h-72 object-contain border-2 border-[var(--border-color)]" /> : (
+        {data.photo ? <PrivateProofImg value={data.photo} alt="Prova" className="w-full max-h-72 object-contain border-2 border-[var(--border-color)]" /> : (
           <div className="p-6 border-2 border-dashed border-[var(--border-color)] text-center text-sm"><ImageIcon className="w-7 h-7 mx-auto opacity-50" /> Nessuna foto.</div>
         )}
         {data.note && <p className="p-2.5 border-2 border-[var(--border-color)] bg-[var(--bg-primary)]"><strong>Nota:</strong> {data.note}</p>}
