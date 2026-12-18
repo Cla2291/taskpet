@@ -24,6 +24,105 @@ const TAB_STORAGE_KEY = 'taskpet_active_tab_v3';
 const VALID_TABS = ['today', 'plan', 'pet', 'profile', 'notifications'];
 const CUDDLE_MESSAGES = ['♥ Che bello!', '♥ Purr~', '♥ Ti voglio bene!', '♥ Che coccole!', '♥ Felicissimo!'];
 
+const PROOF_BUCKET = 'task-proofs';
+
+const extractProofPath = (raw) => {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith('data:') && !trimmed.startsWith('blob:')) {
+    return trimmed.replace(/^\/+/, '');
+  }
+  const marker = `/${PROOF_BUCKET}/`;
+  const idx = trimmed.indexOf(marker);
+  if (idx !== -1) {
+    const after = trimmed.slice(idx + marker.length).split('?')[0];
+    try {
+      return decodeURIComponent(after);
+    } catch {
+      return after;
+    }
+  }
+  return null;
+};
+
+function PrivateProofImg({ value, alt = 'Prova', className = '' }) {
+  const [src, setSrc] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl = null;
+
+    if (!value || !supabase) {
+      setSrc(null);
+      setError(false);
+      setLoading(false);
+      return undefined;
+    }
+
+    if (value.startsWith('data:') || value.startsWith('blob:')) {
+      setSrc(value);
+      setError(false);
+      setLoading(false);
+      return undefined;
+    }
+
+    const path = extractProofPath(value);
+    if (!path) {
+      setSrc(null);
+      setError(true);
+      setLoading(false);
+      return undefined;
+    }
+
+    setLoading(true);
+    setError(false);
+    setSrc(null);
+
+    supabase.storage
+      .from(PROOF_BUCKET)
+      .download(path)
+      .then(({ data, error: dlErr }) => {
+        if (!active) return;
+        if (dlErr || !data) {
+          setError(true);
+          return;
+        }
+        objectUrl = URL.createObjectURL(data);
+        setSrc(objectUrl);
+      })
+      .catch(() => {
+        if (active) setError(true);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [value]);
+
+  if (loading) {
+    return (
+      <div className={`p-4 border-2 border-dashed border-[var(--border-color)] text-center text-xs text-[var(--text-secondary)] ${className}`}>
+        Caricamento foto privata...
+      </div>
+    );
+  }
+  if (error || !src) {
+    return (
+      <div className={`p-4 border-2 border-dashed border-[var(--border-color)] text-center text-xs text-red-700 ${className}`}>
+        Impossibile caricare la foto privata.
+      </div>
+    );
+  }
+  return <img src={src} alt={alt} className={className} />;
+}
+
 const makeFriendCode = (name) => {
   const clean = (name || 'PET').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 5) || 'PET';
   return `${clean}-${String(Math.floor(1000 + Math.random() * 9000))}`;
